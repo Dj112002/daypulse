@@ -76,7 +76,8 @@ Up to 3 upcoming tasks worth preparing for, with how many days are left.
 
 Rules: start with one friendly greeting line before the first section (use the person's name if given).
 Only use facts from the JSON; never invent tasks, times or numbers. If weather or tasks are missing,
-say so briefly in that section. Keep the whole briefing under 220 words. No closing remarks."""
+say so briefly in that section. Write for the person, not a developer: never mention JSON, flags,
+field names or the data itself. Keep the whole briefing under 220 words. No closing remarks."""
 
 
 # ---------------------------------------------------------------------------

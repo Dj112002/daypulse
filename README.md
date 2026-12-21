@@ -5,6 +5,9 @@
 <h1 align="center">Daypulse</h1>
 <p align="center"><b>Two-server LangGraph + MCP daily briefing</b></p>
 
+- **Live app:** https://daypulse-ja-hke8angrbmadedgf.westus2-01.azurewebsites.net (free tier, so the first load can take up to a minute)
+- **Walkthrough:** [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md), a 10-minute guided tour
+
 Daypulse writes a short morning plan for your day. A **LangGraph** pipeline asks two separate
 **Model Context Protocol (MCP)** servers for data in parallel (one for **weather**, one for **tasks**),
 then **Claude** turns it into a briefing: the weather, your top priorities, a suggested plan
@@ -76,6 +79,8 @@ daypulse/
 │   └── tasks_server.py       # MCP server: JSON-backed to-do list
 ├── data/sample_tasks.json    # seed tasks (data/tasks.json is created at runtime)
 ├── tests/test_daypulse.py    # pytest suite (no network or API key needed)
+├── docs/WALKTHROUGH.md        # 10-minute guided tour of the live app
+├── .github/workflows/        # GitHub Actions deploy to Azure App Service (on every push to main)
 ├── requirements.txt
 ├── Dockerfile                # one image: APP_MODE=streamlit (default) or api
 ├── .dockerignore
