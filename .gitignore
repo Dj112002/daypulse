@@ -1,0 +1,11 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+data/tasks.json
+data/.tasks-*.json
+.DS_Store
+.vscode/
+.idea/

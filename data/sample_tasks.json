@@ -1,0 +1,95 @@
+{
+  "_comment": "Seed data for the tasks MCP server. due_offset_days is relative to the day the store is first created, so the demo never goes stale.",
+  "tasks": [
+    {
+      "id": "T-001",
+      "title": "Send the weekly status update to the team",
+      "due_offset_days": -1,
+      "priority": "high",
+      "status": "open",
+      "tags": ["work", "communication"],
+      "estimate_minutes": 20,
+      "notes": "Include the API latency numbers from Friday."
+    },
+    {
+      "id": "T-002",
+      "title": "Review pull request for the auth refactor",
+      "due_offset_days": 0,
+      "priority": "high",
+      "status": "open",
+      "tags": ["work", "code-review"],
+      "estimate_minutes": 45,
+      "notes": "Focus on token refresh and error paths."
+    },
+    {
+      "id": "T-003",
+      "title": "30-minute run",
+      "due_offset_days": 0,
+      "priority": "medium",
+      "status": "open",
+      "tags": ["health", "outdoor"],
+      "estimate_minutes": 30,
+      "notes": "Skip if it rains; do a home workout instead."
+    },
+    {
+      "id": "T-004",
+      "title": "Buy groceries for the week",
+      "due_offset_days": 0,
+      "priority": "low",
+      "status": "open",
+      "tags": ["personal", "errand", "outdoor"],
+      "estimate_minutes": 40,
+      "notes": "Milk, rice, lentils, spinach, coffee."
+    },
+    {
+      "id": "T-005",
+      "title": "Prepare slides for Thursday's demo",
+      "due_offset_days": 2,
+      "priority": "high",
+      "status": "open",
+      "tags": ["work", "presentation"],
+      "estimate_minutes": 90,
+      "notes": "Show the two-server architecture diagram."
+    },
+    {
+      "id": "T-006",
+      "title": "Call the bank about the card renewal",
+      "due_offset_days": 1,
+      "priority": "medium",
+      "status": "open",
+      "tags": ["personal", "admin"],
+      "estimate_minutes": 15,
+      "notes": ""
+    },
+    {
+      "id": "T-007",
+      "title": "Read one chapter of the LangGraph docs",
+      "due_offset_days": 4,
+      "priority": "low",
+      "status": "open",
+      "tags": ["learning"],
+      "estimate_minutes": 30,
+      "notes": "Persistence and checkpointers."
+    },
+    {
+      "id": "T-008",
+      "title": "Book a dentist appointment",
+      "due_offset_days": 10,
+      "priority": "low",
+      "status": "open",
+      "tags": ["health", "admin"],
+      "estimate_minutes": 10,
+      "notes": ""
+    },
+    {
+      "id": "T-009",
+      "title": "Set up the project repository",
+      "due_offset_days": -2,
+      "priority": "medium",
+      "status": "done",
+      "tags": ["work"],
+      "estimate_minutes": 30,
+      "notes": ""
+    }
+  ]
+}
