@@ -61,8 +61,19 @@ into another MCP client such as Claude Desktop, without touching the graph.
 | | `reset_demo_data()` | Restore the sample tasks |
 
 Weather comes from [Open-Meteo](https://open-meteo.com), which is free and needs no key.
-The sample tasks in `data/sample_tasks.json` use `due_offset_days`, so the demo always has
-something overdue, due today and coming up, whatever day you run it.
+The sample tasks in `data/sample_tasks.json` use `due_offset_days`. Their due dates are worked out
+from "today" every time the list is read, so the demo always has something overdue, due today and
+coming up, whatever day you run it, without pressing Reset.
+
+**One "today".** `servers/clock.py` is the only place that decides the date. The graph uses it with
+the time zone you pick; the tasks server uses it with `DAYPULSE_TIMEZONE` for anything not given a date.
+
+**Safe with simultaneous updates.** Each add, complete or reset holds an exclusive file lock
+(`tasks.json.lock`) for the whole read, change and write, so parallel requests never lose a task
+or hand out the same id twice. Writes are atomic renames, so reads never see a half-written file.
+
+**Missing weather is "unknown".** If the weather server fails, the briefing never calls the weather
+good for outdoor tasks; it says conditions are unknown and suggests checking the forecast.
 
 ---
 
@@ -135,6 +146,9 @@ Every setting is optional. Put them in `.env` locally, or in App settings on Azu
 | `DAYPULSE_LLM` | `on` | Set to `off` to force template mode |
 | `DAYPULSE_DEFAULT_CITY` | `Bengaluru` | City used when none is given |
 | `DAYPULSE_TIMEZONE` | `Asia/Kolkata` | Decides what "today" means (cloud servers usually run in UTC) |
+| `DAYPULSE_API_KEY` | (empty) | Secret for the API write routes, sent as `X-API-Key`. **Empty = write routes switched off (503)** |
+| `DAYPULSE_BRIEFINGS_PER_MINUTE` | `5` | Briefings allowed per client per minute (IP in the API, browser session in Streamlit) |
+| `DAYPULSE_BRIEFINGS_PER_HOUR` | `60` | Briefings allowed per hour across everyone, so the Claude credit can't be drained |
 | `DAYPULSE_TASKS_FILE` | `data/tasks.json` | Where the tasks server keeps the live list |
 | `DAYPULSE_SEED_FILE` | `data/sample_tasks.json` | Seed data used when the live list doesn't exist yet |
 | `DAYPULSE_MCP_TIMEOUT` | `25` | Seconds allowed for one MCP tool call |
@@ -155,18 +169,28 @@ main model declines. Haiku has no fallback model, so a declined request uses the
 | `GET` | `/` | Service info and endpoint list |
 | `GET` | `/health` | Liveness check, shows whether Claude or the template is active |
 | `GET` | `/favicon.ico`, `/favicon.svg` | App icon |
-| `POST` | `/briefing` | Run the full pipeline |
+| `POST` | `/briefing` | Run the full pipeline (rate-limited, `429` with `Retry-After` when over the limit) |
 | `GET` | `/weather?city=&days=` | Weather MCP server: `get_weather` |
 | `GET` | `/tasks?status=&tag=` | Tasks MCP server: `list_tasks` |
 | `GET` | `/tasks/agenda?today=&horizon_days=` | Tasks MCP server: `get_agenda` |
-| `POST` | `/tasks` | Tasks MCP server: `add_task` |
-| `POST` | `/tasks/{task_id}/complete` | Tasks MCP server: `complete_task` |
+| `POST` | `/tasks` | Tasks MCP server: `add_task` (needs `X-API-Key`) |
+| `POST` | `/tasks/{task_id}/complete` | Tasks MCP server: `complete_task` (needs `X-API-Key`) |
 
 ```bash
 curl -X POST http://localhost:8000/briefing \
   -H "Content-Type: application/json" \
   -d '{"city": "Pune, India", "name": "Junaid", "timezone": "Asia/Kolkata"}'
 ```
+
+```bash
+curl -X POST http://localhost:8000/tasks \
+  -H "Content-Type: application/json" -H "X-API-Key: $DAYPULSE_API_KEY" \
+  -d '{"title": "Water the plants", "priority": "low"}'
+```
+
+Write routes return `401` for a missing or wrong key, and `503` if the server has no `DAYPULSE_API_KEY`
+(they fail closed). The Streamlit demo keeps its own add/complete/reset buttons for visitors, and its
+briefing button uses the same rate limits.
 
 The response includes the briefing (Markdown), `source` (`claude` or `template`), the raw weather and
 agenda data, any non-fatal `errors`, and a `trace` with the time each graph node took.
@@ -202,10 +226,12 @@ Both servers are ordinary stdio MCP servers. For example, in Claude Desktop's
 pytest -q
 ```
 
-The 24 tests need no network and no API key. The weather API and Claude are replaced with fakes,
+The tests need no network and no API key. The weather API and Claude are replaced with fakes,
 and the tasks MCP server runs for real as a subprocess. They cover the server tools and validation,
 the agenda grouping, the full graph (template path, Claude path, refusal fallback, failed servers),
-and every FastAPI route.
+every FastAPI route, the API key and rate limits, missing-weather advice, demo dates that stay
+current, and 8 simultaneous adds through separate MCP server processes (no lost tasks, no duplicate ids).
+The Azure workflow runs these tests before every deploy; if one fails, nothing is deployed.
 
 ---
 
@@ -298,6 +324,8 @@ Save. The app restarts.
 | `CLAUDE_MODEL` | `claude-haiku-5-5` (or `claude-opus-5-5`) |
 | `DAYPULSE_TIMEZONE` | `Asia/Kolkata` |
 | `DAYPULSE_TASKS_FILE` | `/home/data/tasks.json` (the `/home` folder survives restarts and redeploys) |
+| `DAYPULSE_API_KEY` | only for the FastAPI app: a long random secret (write routes are off without it) |
+| `DAYPULSE_BRIEFINGS_PER_MINUTE`, `DAYPULSE_BRIEFINGS_PER_HOUR` | optional; defaults `5` and `60` |
 | `LINKEDIN_URL`, `GITHUB_URL` | optional; the footer already links to the profiles set in `streamlit_app.py` |
 
 Click **Apply**. Then open the app's **Default domain** URL from the Overview page.

@@ -26,16 +26,17 @@ import os
 import re
 import sys
 import time
-from datetime import date, datetime
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anthropic
 from dotenv import load_dotenv
 from langgraph.graph import END, START, StateGraph
 from mcp import Client, StdioServerParameters
+
+from servers.clock import resolve_today as _clock_today
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -70,7 +71,9 @@ Up to 3 numbered items picked from overdue and due-today tasks. Overdue and high
 Mention the task id in brackets, e.g. [T-002], and a one-line reason.
 ### 🗓️ Suggested plan
 3-5 bullets ordering the day's work. If rain/snow/heat/cold/wind flags are set, move or swap tasks
-tagged "outdoor" and say why. Use the estimates to keep the plan realistic.
+tagged "outdoor" and say why. If the weather is missing, say conditions are unknown and suggest
+checking the forecast before outdoor tasks; never call the weather good or suitable without data.
+Use the estimates to keep the plan realistic.
 ### 👀 Coming up
 Up to 3 upcoming tasks worth preparing for, with how many days are left.
 
@@ -168,14 +171,9 @@ def _ms_since(start: float) -> int:
 
 
 def resolve_today(timezone: str | None) -> tuple[str, str]:
-    """Return (today as YYYY-MM-DD, timezone name actually used)."""
-    tz_name = (timezone or os.getenv("DAYPULSE_TIMEZONE") or "").strip()
-    if tz_name:
-        try:
-            return datetime.now(ZoneInfo(tz_name)).date().isoformat(), tz_name
-        except (ZoneInfoNotFoundError, ValueError):
-            logger.warning("Unknown timezone %r, using server local date", tz_name)
-    return date.today().isoformat(), "server local time"
+    """Return (today as YYYY-MM-DD, timezone name actually used). Shared with the tasks server."""
+    today, tz_name = _clock_today(timezone)
+    return today.isoformat(), tz_name
 
 
 async def prepare(state: BriefingState) -> dict[str, Any]:
@@ -301,7 +299,9 @@ def template_briefing(state: BriefingState) -> str:
         for task in indoor[:4]:
             lines.append(f"- {_task_line(task)}")
         for task in outdoor[:2]:
-            if bad_weather:
+            if not weather:
+                lines.append(f"- {_task_line(task)} - weather unknown, check the forecast before heading out")
+            elif bad_weather:
                 lines.append(f"- {_task_line(task)} - consider moving it, {_weather_flags_text(flags)}")
             else:
                 lines.append(f"- {_task_line(task)} - good weather for it")

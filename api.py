@@ -5,6 +5,11 @@ The same LangGraph + MCP pipeline as the Streamlit app, as a JSON API.
 Run locally:
     uvicorn api:app --reload --port 8000
 Interactive docs: http://localhost:8000/docs
+
+Protection (see guard.py):
+    POST /tasks and POST /tasks/{id}/complete need an X-API-Key header that matches
+    DAYPULSE_API_KEY. Without that setting the write routes answer 503 (switched off).
+    POST /briefing is rate-limited per client and per hour (it can spend Claude credit).
 """
 
 from __future__ import annotations
@@ -14,11 +19,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
 from briefing_graph import McpToolError, acall_tool, arun_briefing, claude_enabled, claude_model
+from guard import ApiKeyError, RateLimiter, check_api_key
 
 ROOT = Path(__file__).resolve().parent
 FAVICON_PATH = ROOT / "assets" / "favicon.svg"
@@ -27,6 +33,9 @@ TAGLINE = "Two-server LangGraph + MCP daily briefing"
 VERSION = "1.0.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger("daypulse.api")
+
+briefing_limiter = RateLimiter()
 
 app = FastAPI(
     title=f"{APP_NAME} API",
@@ -106,6 +115,35 @@ async def _tool(server: str, tool: str, arguments: dict[str, Any]) -> dict[str, 
         raise HTTPException(status_code=502, detail=message) from exc
 
 
+def require_api_key(x_api_key: str | None = Header(None, alias="X-API-Key")) -> None:
+    """Dependency for write routes. Fails closed when DAYPULSE_API_KEY is not configured."""
+    try:
+        check_api_key(x_api_key)
+    except ApiKeyError as exc:
+        if exc.status_code == 503:
+            logger.warning("Write request refused: DAYPULSE_API_KEY is not set")
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+def client_id(request: Request) -> str:
+    """The caller's IP. Azure App Service puts the real one first in X-Forwarded-For."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        return first.rsplit(":", 1)[0] if first.count(":") == 1 else first  # drop an IPv4 ":port"
+    return request.client.host if request.client else "unknown"
+
+
+def limit_briefings(request: Request) -> None:
+    wait = briefing_limiter.check(client_id(request))
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many briefings. Please wait and try again.",
+            headers={"Retry-After": str(max(1, int(wait + 0.999)))},
+        )
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -123,8 +161,8 @@ async def root() -> dict[str, Any]:
             "GET /weather?city=": "Weather MCP server: get_weather",
             "GET /tasks": "Tasks MCP server: list_tasks",
             "GET /tasks/agenda": "Tasks MCP server: get_agenda",
-            "POST /tasks": "Tasks MCP server: add_task",
-            "POST /tasks/{task_id}/complete": "Tasks MCP server: complete_task",
+            "POST /tasks": "Tasks MCP server: add_task (needs X-API-Key)",
+            "POST /tasks/{task_id}/complete": "Tasks MCP server: complete_task (needs X-API-Key)",
             "GET /health": "Liveness check",
         },
     }
@@ -141,7 +179,7 @@ async def favicon() -> FileResponse:
     return FileResponse(FAVICON_PATH, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
 
-@app.post("/briefing", response_model=BriefingResponse, tags=["briefing"])
+@app.post("/briefing", response_model=BriefingResponse, tags=["briefing"], dependencies=[Depends(limit_briefings)])
 async def create_briefing(request: BriefingRequest) -> dict[str, Any]:
     result = await arun_briefing(
         request.city,
@@ -173,13 +211,13 @@ async def agenda(today: date | None = None, horizon_days: int = Query(7, ge=1, l
     )
 
 
-@app.post("/tasks", status_code=201, tags=["tasks MCP"])
+@app.post("/tasks", status_code=201, tags=["tasks MCP"], dependencies=[Depends(require_api_key)])
 async def add_task(task: NewTask) -> dict[str, Any]:
     arguments = task.model_dump()
     arguments["due"] = task.due.isoformat() if task.due else None
     return await _tool("tasks", "add_task", arguments)
 
 
-@app.post("/tasks/{task_id}/complete", tags=["tasks MCP"])
+@app.post("/tasks/{task_id}/complete", tags=["tasks MCP"], dependencies=[Depends(require_api_key)])
 async def complete_task(task_id: str) -> dict[str, Any]:
     return await _tool("tasks", "complete_task", {"task_id": task_id})

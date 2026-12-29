@@ -9,3 +9,4 @@ data/.tasks-*.json
 .DS_Store
 .vscode/
 .idea/
+data/tasks.json.lock

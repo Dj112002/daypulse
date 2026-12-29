@@ -12,21 +12,38 @@ Storage:
     DAYPULSE_SEED_FILE   seed data used when the store doesn't exist yet
                          (default: data/sample_tasks.json)
 
-Seed tasks use ``due_offset_days`` (relative to the day the store is created),
-so the demo always has something overdue, due today and coming up.
+Seed tasks keep ``due_offset_days`` and get their due date from "today" each time
+they are read, so the demo always has something overdue, due today and coming up,
+without pressing Reset. "Today" comes from servers/clock.py (DAYPULSE_TIMEZONE),
+the same definition the briefing graph uses.
+
+Every read-modify-write runs under an exclusive file lock (``<store>.lock``), so
+simultaneous add/complete calls from separate server processes never lose a
+task or hand out the same id twice.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+
+try:
+    import fcntl  # Linux and macOS (Docker and Azure App Service run Linux)
+except ImportError:  # pragma: no cover - Windows dev machines
+    fcntl = None
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from clock import resolve_today  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STORE = ROOT / "data" / "tasks.json"
@@ -66,25 +83,32 @@ def seed_path() -> Path:
     return Path(os.getenv("DAYPULSE_SEED_FILE") or DEFAULT_SEED)
 
 
+def local_today() -> date:
+    """Today in DAYPULSE_TIMEZONE (shared definition, see servers/clock.py)."""
+    return resolve_today()[0]
+
+
 def parse_day(value: str | None, *, field: str = "date") -> date:
-    """Parse YYYY-MM-DD; None means today (server local date)."""
+    """Parse YYYY-MM-DD; None means today in DAYPULSE_TIMEZONE."""
     if value in (None, ""):
-        return date.today()
+        return local_today()
     try:
         return date.fromisoformat(str(value))
     except ValueError as exc:
         raise InputError(f"{field} must be a date in YYYY-MM-DD format, got '{value}'.") from exc
 
 
-def build_seed_tasks(seed: dict[str, Any], today: date) -> list[dict[str, Any]]:
-    """Turn seed entries into real tasks with absolute due dates."""
+def build_seed_tasks(seed: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn seed entries into stored tasks. Demo tasks keep due_offset_days (see with_due_dates)."""
     tasks = []
     for item in seed.get("tasks", []):
-        task = {key: value for key, value in item.items() if key != "due_offset_days"}
-        offset = item.get("due_offset_days")
-        if offset is not None:
-            task["due"] = (today + timedelta(days=int(offset))).isoformat()
-        task.setdefault("due", None)
+        task = dict(item)
+        if task.get("due_offset_days") is not None:
+            task["due_offset_days"] = int(task["due_offset_days"])
+            task.pop("due", None)
+        else:
+            task.pop("due_offset_days", None)
+            task.setdefault("due", None)
         task.setdefault("status", "open")
         task.setdefault("priority", "medium")
         task.setdefault("tags", [])
@@ -92,6 +116,33 @@ def build_seed_tasks(seed: dict[str, Any], today: date) -> list[dict[str, Any]]:
         task.setdefault("notes", "")
         tasks.append(task)
     return tasks
+
+
+def with_due_dates(tasks: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
+    """Copies of the tasks where demo tasks get a real due date relative to today."""
+    resolved = []
+    for task in tasks:
+        task = dict(task)
+        offset = task.pop("due_offset_days", None)
+        if offset is not None:
+            task["due"] = (today + timedelta(days=int(offset))).isoformat()
+        resolved.append(task)
+    return resolved
+
+
+@contextmanager
+def store_lock() -> Iterator[None]:
+    """Exclusive lock around a whole read-modify-write of the store, across processes."""
+    path = store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a+") as handle:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def write_tasks(tasks: list[dict[str, Any]], path: Path | None = None) -> None:
@@ -109,19 +160,32 @@ def write_tasks(tasks: list[dict[str, Any]], path: Path | None = None) -> None:
         raise
 
 
-def seed_store(today: date | None = None) -> list[dict[str, Any]]:
+def _seed_unlocked() -> list[dict[str, Any]]:
     seed = json.loads(seed_path().read_text(encoding="utf-8"))
-    tasks = build_seed_tasks(seed, today or date.today())
+    tasks = build_seed_tasks(seed)
     write_tasks(tasks)
     return tasks
 
 
-def load_tasks() -> list[dict[str, Any]]:
+def seed_store() -> list[dict[str, Any]]:
+    with store_lock():
+        return _seed_unlocked()
+
+
+def _load_unlocked() -> list[dict[str, Any]]:
     path = store_path()
     if not path.exists():
-        return seed_store()
+        return _seed_unlocked()
     data = json.loads(path.read_text(encoding="utf-8"))
     return list(data.get("tasks", []))
+
+
+def load_tasks() -> list[dict[str, Any]]:
+    """Stored tasks (demo tasks still carry due_offset_days). Seeds the store on first use."""
+    if store_path().exists():  # writes are atomic renames, so reading without the lock is safe
+        return _load_unlocked()
+    with store_lock():
+        return _load_unlocked()
 
 
 def next_task_id(tasks: list[dict[str, Any]]) -> str:
@@ -143,6 +207,7 @@ def sort_key(task: dict[str, Any]) -> tuple[Any, ...]:
 
 def build_agenda(tasks: list[dict[str, Any]], today: date, horizon_days: int = 7) -> dict[str, Any]:
     """Group open tasks by urgency. Pure function so it is easy to test."""
+    tasks = with_due_dates(tasks, today)
     horizon = today + timedelta(days=horizon_days)
     overdue, due_today, upcoming, later, no_date = [], [], [], [], []
 
@@ -210,7 +275,7 @@ def list_tasks(status: str = "open", tag: str | None = None) -> dict[str, Any]:
     status = (status or "open").lower()
     if status not in (*STATUSES, "all"):
         raise InputError("status must be 'open', 'done' or 'all'.")
-    tasks = load_tasks()
+    tasks = with_due_dates(load_tasks(), local_today())
     if status != "all":
         tasks = [t for t in tasks if t.get("status") == status]
     if tag:
@@ -245,19 +310,20 @@ def add_task(
     if len(notes) > MAX_NOTES_LENGTH:
         raise InputError(f"Notes must be at most {MAX_NOTES_LENGTH} characters.")
 
-    tasks = load_tasks()
-    task = {
-        "id": next_task_id(tasks),
-        "title": title,
-        "due": due_value,
-        "priority": priority,
-        "status": "open",
-        "tags": _clean_tags(tags),
-        "estimate_minutes": int(estimate_minutes) if estimate_minutes is not None else None,
-        "notes": notes,
-    }
-    tasks.append(task)
-    write_tasks(tasks)
+    with store_lock():
+        tasks = _load_unlocked()
+        task = {
+            "id": next_task_id(tasks),
+            "title": title,
+            "due": due_value,
+            "priority": priority,
+            "status": "open",
+            "tags": _clean_tags(tags),
+            "estimate_minutes": int(estimate_minutes) if estimate_minutes is not None else None,
+            "notes": notes,
+        }
+        tasks.append(task)
+        write_tasks(tasks)
     return {"created": task}
 
 
@@ -265,19 +331,20 @@ def add_task(
 def complete_task(task_id: str) -> dict[str, Any]:
     """Mark a task as done by its id (for example 'T-002')."""
     wanted = (task_id or "").strip().upper()
-    tasks = load_tasks()
-    for task in tasks:
-        if str(task.get("id", "")).upper() == wanted:
-            already_done = task.get("status") == "done"
-            task["status"] = "done"
-            write_tasks(tasks)
-            return {"completed": task, "already_done": already_done}
+    with store_lock():
+        tasks = _load_unlocked()
+        for task in tasks:
+            if str(task.get("id", "")).upper() == wanted:
+                already_done = task.get("status") == "done"
+                task["status"] = "done"
+                write_tasks(tasks)
+                return {"completed": with_due_dates([task], local_today())[0], "already_done": already_done}
     raise InputError(f"No task with id '{task_id}'.")
 
 
 @mcp.tool()
 def reset_demo_data() -> dict[str, Any]:
-    """Restore the sample tasks, with due dates relative to today."""
+    """Restore the sample tasks (demo due dates always stay relative to today)."""
     tasks = seed_store()
     return {"reset": True, "count": len(tasks)}
 

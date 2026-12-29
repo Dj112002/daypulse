@@ -1,5 +1,5 @@
 {
-  "_comment": "Seed data for the tasks MCP server. due_offset_days is relative to the day the store is first created, so the demo never goes stale.",
+  "_comment": "Seed data for the tasks MCP server. due_offset_days is relative to today each time tasks are read, so the demo never goes stale.",
   "tasks": [
     {
       "id": "T-001",

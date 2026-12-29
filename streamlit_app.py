@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import html
 import os
+import uuid
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from typing import Any
 import streamlit as st
 
 from briefing_graph import McpToolError, call_tool, claude_enabled, claude_model, run_briefing
+from guard import RateLimiter
 
 # ---------------------------------------------------------------------------
 # Profile links - edit these, or set LINKEDIN_URL / GITHUB_URL in the environment.
@@ -133,6 +135,18 @@ def fmt_temp(value: Any) -> str:
     return "–" if value is None else f"{round(float(value))}°C"
 
 
+@st.cache_resource
+def briefing_limiter() -> RateLimiter:
+    """One limiter shared by every browser session (each briefing can spend Claude credit)."""
+    return RateLimiter()
+
+
+def session_key() -> str:
+    if "client_id" not in st.session_state:
+        st.session_state["client_id"] = uuid.uuid4().hex
+    return st.session_state["client_id"]
+
+
 def refresh_agenda() -> None:
     """Re-read the agenda from the tasks MCP server after a change."""
     result = st.session_state.get("result")
@@ -183,6 +197,10 @@ def render_form() -> None:
             st.warning("Please enter a city.")
             return
         st.session_state.update(city=city.strip(), name=name.strip(), timezone=timezone.strip())
+        wait = briefing_limiter().check(session_key())
+        if wait:
+            st.warning(f"Too many briefings right now. Please try again in about {max(1, round(wait))} seconds.")
+            return
         with st.status("Running the LangGraph pipeline…", expanded=False) as status:
             st.write("Starting the weather and tasks MCP servers in parallel…")
             try:
